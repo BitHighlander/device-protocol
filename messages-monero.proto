@@ -32,10 +32,10 @@
  *   as the vini) -> TxFinal
  *
  * Session rules (each violation is a Failure and ends the session):
- *  - Every continuation is accepted only in its exact step. Any other
- *    request, including one that arrives while the device is proving, ends
- *    the session and wipes all of its state. Nothing half-done survives: the
- *    host restarts from TxInit.
+ *  - Every continuation is accepted only in its exact step. GetFeatures and
+ *    GetCoinTable are allowed between steps. Other unrelated requests end
+ *    signing. During proof computation any incoming request interrupts the
+ *    operation. Restart interrupted signing from TxInit.
  *  - The host holds only public data plus device MACs (16 or 32 bytes). The
  *    MACs bind the device's own canonical encoding of each item, its role
  *    and its slot index, under a key that is fresh for every TxInit; they
@@ -43,8 +43,8 @@
  *    session.
  *  - Firmware 7.17 proves on the device for exactly 2 outputs. Any other
  *    output count is refused with a Failure.
- *  - Exactly one output is change. It must equal the wallet's own
- *    (account, 0) address as the device derives it. Every amount, address,
+ *  - With change, change_dts must identify the wallet's own (account, 0)
+ *    address as the device derives it. A sweep omits change_dts. Every amount, address,
  *    the fee and the total shown on the device come from the device's own
  *    classification of the outputs, never from host labels.
  *  - Ring size is 16. num_inputs is at most 64.
@@ -87,11 +87,11 @@ message MoneroGetAddress {
     optional MoneroNetworkType network_type = 3 [default = MONERO_NETWORK_MAINNET];
     optional uint32 account = 4;                    // Subaddress major index
     optional uint32 minor = 5;                      // Subaddress minor index
-    optional bytes payment_id = 6;                  // 8 bytes: return the integrated address
+    optional bytes payment_id = 6;                  // Reserved for integrated-address derivation; 7.17 refuses this field when present
 }
 
 /**
- * Response: The address, base58 (95 characters, 106 for an integrated address)
+ * Response: A standard Monero address or subaddress (95 Base58 characters)
  * @end
  */
 message MoneroAddress {
@@ -144,6 +144,11 @@ message MoneroSubAddressIndicesList {
  * @next Failure
  */
 message MoneroKeyImageExportInitRequest {
+    // For each output in transfer order, hash the concatenation of its raw
+    // out_key, tx_pub_key, additional_tx_pub_keys (in order, no count), and
+    // internal_output_index encoded as a Monero unsigned varint. The session
+    // hash is Keccak-256 of those 32-byte Keccak-256 digests concatenated
+    // across every step, with no batch separators or protobuf framing.
     optional uint64 num = 1;                        // Outputs to sync, 1..64
     optional bytes hash = 2;                        // 32-byte Keccak transcript of the outputs, checked at the end
     repeated uint32 address_n = 3;                  // m/44'/128'/account'
@@ -179,12 +184,16 @@ message MoneroKeyImageSyncStepRequest {
 }
 
 /*
- * One key image and its ownership signature, encrypted under the key that
- * MoneroKeyImageSyncFinalAck releases
+ * One key image and its one-member ring signature. Open blob with RFC 8439
+ * ChaCha20-Poly1305 using MoneroKeyImageSyncFinalAck.enc_key, this item's
+ * iv and empty associated data. The first 96 bytes are ciphertext and the
+ * final 16 bytes are the authentication tag. The authenticated plaintext is
+ * the compressed key image I, followed by the challenge c and response r.
+ * Each is 32 bytes; the two signature scalars are little-endian.
  */
 message MoneroExportedKeyImage {
     optional bytes iv = 1;                          // 12-byte nonce
-    optional bytes blob = 3;                        // Ciphertext and tag
+    optional bytes blob = 3;                        // 112 bytes: ciphertext || tag
 }
 
 /**
@@ -221,7 +230,7 @@ message MoneroKeyImageSyncFinalAck {
  * it shows from these keys and the network; it never shows a host string.
  */
 message MoneroTxDestination {
-    optional uint64 amount = 1;                     // Atomic units (1 XMR = 10^12)
+    optional uint64 amount = 1 [jstype = JS_STRING]; // Atomic units (1 XMR = 10^12)
     optional bytes spend_public_key = 2;            // 32 bytes
     optional bytes view_public_key = 3;             // 32 bytes
     optional bool is_subaddress = 4;
@@ -234,7 +243,7 @@ message MoneroTxDestination {
  * TxData.outputs.
  */
 message MoneroTxChange {
-    optional uint64 amount = 1;                     // Atomic units
+    optional uint64 amount = 1 [jstype = JS_STRING]; // Atomic units
     optional bytes spend_public_key = 2;            // 32 bytes
     optional bytes view_public_key = 3;             // 32 bytes
     optional uint32 major = 4;                      // Must equal TxData.account
@@ -249,7 +258,7 @@ message MoneroTxData {
     optional MoneroTxChange change_dts = 2;
     optional uint32 num_inputs = 3;                 // 1..64
     optional uint32 ring_size = 4;                  // Must be 16
-    optional uint64 fee = 5;                        // Atomic units
+    optional uint64 fee = 5 [jstype = JS_STRING]; // Atomic units
     optional uint32 account = 6;                    // Subaddress major index the inputs belong to
     optional bytes payment_id = 7;                  // 8 bytes, for the one integrated destination
     optional uint64 unlock_time = 8;                // Must be zero; nonzero unlock times are refused
@@ -284,7 +293,7 @@ message MoneroTxInitAck {
  * A ring member: decoy or the real output
  */
 message MoneroTxRingMember {
-    optional uint64 global_index = 1;               // Global output index
+    optional uint64 global_index = 1 [jstype = JS_STRING]; // Global output index
     optional bytes dest = 2;                        // 32-byte one-time public key
     optional bytes commitment = 3;                  // 32-byte amount commitment
 }
@@ -298,7 +307,7 @@ message MoneroTxSourceEntry {
     optional bytes real_out_tx_key = 3;             // 32-byte public key R of the transaction that paid us
     optional bytes real_out_additional_key = 4;     // 32 bytes: only the additional key at the real output's index
     optional uint32 real_output_in_tx_index = 5;    // Index of the real output within that transaction
-    optional uint64 amount = 6;                     // Atomic units; checked against the commitment
+    optional uint64 amount = 6 [jstype = JS_STRING]; // Atomic units; checked against the commitment
     optional bytes mask = 7;                        // 32-byte commitment mask of the real output
     optional uint32 sub_major = 8;                  // Subaddress that received the real output
     optional uint32 sub_minor = 9;
@@ -398,7 +407,7 @@ message MoneroTxAllOutSetRequest {
 message MoneroTxAllOutSetAck {
     optional bytes extra = 1;                       // tx extra: R, additional keys, encrypted payment ID
     optional bytes tx_prefix_hash = 2;              // 32 bytes
-    optional uint64 fee = 3;                        // Atomic units, as signed
+    optional uint64 fee = 3 [jstype = JS_STRING]; // Atomic units, as signed
     optional uint32 rct_type = 4;                   // 6 (CLSAG + BP+)
     optional bytes full_message_hash = 5;           // 32-byte message every CLSAG signs
 }
@@ -422,6 +431,10 @@ message MoneroTxSignInputRequest {
  * @next MoneroTxFinalRequest
  */
 message MoneroTxSignInputAck {
+    // RFC 8439 AEAD under TxFinalAck.opening_key with empty associated data.
+    // The 12-byte nonce is LE32(zero-based signing position) followed by eight
+    // zero bytes. The wire field is the 576-byte ciphertext followed by its
+    // 16-byte authentication tag. The nonce is reconstructed by the host.
     optional bytes clsag_enc = 1;                   // ChaCha20-Poly1305 of s[16] || c1 || D/8, with the 16-byte tag
     optional bytes pseudo_out = 2;                  // 32 bytes; differs from TxSetInputAck only on the last input
 }
