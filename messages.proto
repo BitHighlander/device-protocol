@@ -441,10 +441,13 @@ message Features {
   repeated Capability capabilities = 30 [packed = true];
   // 31 and 32 are held by the duress-passphrase branch.
   optional uint32 pin_failures =
-      33; // Failed PIN attempts since the last correct PIN, as stored on the
-          // device. Sent only when a PIN is set, and readable without the PIN.
-          // When N > 2 the next PIN request first waits 2^N seconds. Absent
-          // on older firmware: a host must not read that as zero.
+      33; // PIN attempts since the last correct PIN, as stored on the device.
+          // Each attempt is counted before the PIN is checked, so a correct
+          // PIN cut off by unplugging also counts: say "failed or
+          // interrupted", not "wrong". Sent only when a PIN is set, and
+          // readable without the PIN. When N > 2 the next PIN request first
+          // waits about 2^N seconds (2^32 - 1 once N >= 32).
+          // Absent on older firmware: a host must not read that as zero.
 }
 
 /**
