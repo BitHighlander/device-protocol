@@ -439,6 +439,12 @@ message Features {
     CAPABILITY_MONERO_SIGNING = 31;  // Monero is signed entirely on the device; the host builds no proof and holds no secret.
   }
   repeated Capability capabilities = 30 [packed = true];
+  // 31 and 32 are held by the duress-passphrase branch.
+  optional uint32 pin_failures =
+      33; // Failed PIN attempts since the last correct PIN, as stored on the
+          // device. Sent only when a PIN is set, and readable without the PIN.
+          // When N > 2 the next PIN request first waits 2^N seconds. Absent
+          // on older firmware: a host must not read that as zero.
 }
 
 /**
